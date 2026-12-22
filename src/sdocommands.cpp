@@ -74,9 +74,27 @@ void SdoCommands::ProcessStandardCommands(CanSdo::SdoFrame* sdoFrame)
       case SDO_CMD_SAVE:
          if (saveEnabled)
          {
+            /* Parameters first, CAN map second.
+             *
+             * Both write flash with interrupts disabled. While the map went
+             * first, anything that reset the board part way through -- a hung
+             * map walk, a watchdog -- landed after the parameter page had been
+             * erased and before it was rewritten, so a failed save did not
+             * merely fail: it discarded every stored setting. Saving the
+             * parameters first means the worst such a failure costs is the CAN
+             * map, which is rebuilt from the parameters anyway.
+             *
+             * Caveat for projects that put both in ONE flash page, which
+             * de5b53a made possible: both writers check and erase the whole
+             * page, so whichever runs second erases what the first wrote, and
+             * the note on that commit says the module writing the start of the
+             * page must go first. This swap therefore only holds where the two
+             * live on separate pages, as PARAM_BLKNUM != CAN1_BLKNUM gives. If
+             * they share a page, order it by which one owns the start instead.
+             */
             cm_disable_interrupts();
-            if (0 != canMap) canMap->Save();
             parm_save();
+            if (0 != canMap) canMap->Save();
             cm_enable_interrupts();
          }
          else
