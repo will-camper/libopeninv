@@ -18,6 +18,7 @@
  */
 #include <libopencm3/stm32/flash.h>
 #include <libopencm3/stm32/crc.h>
+#include <libopencm3/stm32/iwdg.h>
 #include <libopencm3/stm32/desig.h>
 #include "canmap.h"
 #include "hwdefs.h"
@@ -367,8 +368,12 @@ void CanMap::Save()
    flash_unlock();
    flash_set_ws(2);
 
+   iwdg_reset();
+
    if (check != 0xFFFFFFFF) //Only erase when needed
       flash_erase_page(baseAddress);
+
+   iwdg_reset();
 
    ReplaceParamEnumByUid(canSendMap);
    ReplaceParamEnumByUid(canRecvMap);
@@ -639,7 +644,11 @@ uint32_t CanMap::SaveToFlash(uint32_t baseAddress, uint32_t* data, int len)
       crc = crc_calculate(*data);
       flash_program_word(baseAddress + idx * sizeof(uint32_t), *data);
       data++;
+
+      if ((idx & 0x3F) == 0) //interrupts are off here, keep the IWDG fed
+         iwdg_reset();
    }
+   iwdg_reset();
 
    return crc;
 }
@@ -747,8 +756,18 @@ void CanMap::ReplaceParamEnumByUid(CANIDMAP *canMap)
 {
    forEachCanMap(curMap, canMap)
    {
+      /* Bounded, because forEachPosMap() follows canPosMap[c->next] with no
+       * limit of its own. A map that is not well formed -- which is what a
+       * partly written map page gives, where `first` reads back 0xFF and never
+       * matches MAX_ITEMS -- walks off the end of a MAX_ITEMS + 1 array and
+       * never terminates. With interrupts disabled during a save that hung
+       * until the watchdog reset the board. A list can visit each position at
+       * most once, so anything longer is corrupt and is abandoned here. */
+      int guard = 0;
+
       forEachPosMap(curPos, curMap)
       {
+         if (++guard > (MAX_ITEMS + 1)) break;
          const Param::Attributes* attr = Param::GetAttrib((Param::PARAM_NUM)curPos->mapParam);
          curPos->mapParam = (uint16_t)attr->id;
       }
@@ -759,8 +778,11 @@ void CanMap::ReplaceParamUidByEnum(CANIDMAP *canMap)
 {
    forEachCanMap(curMap, canMap)
    {
+      int guard = 0; //see ReplaceParamEnumByUid()
+
       forEachPosMap(curPos, curMap)
       {
+         if (++guard > (MAX_ITEMS + 1)) break;
          Param::PARAM_NUM param = Param::NumFromId(curPos->mapParam);
          curPos->mapParam = param;
       }
